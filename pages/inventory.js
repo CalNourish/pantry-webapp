@@ -5,6 +5,13 @@ import InventoryModal from '../components/InventoryModal'
 import TakeInventoryModal from '../components/TakeInventoryModal'
 import { useUser } from '../context/userContext'
 import { server } from './_app.js'
+import {
+  EMPTY_ITEM,
+  computeCaseCount,
+  mergeUpdatedInventoryItem,
+  reduceInventoryForm,
+  submitInventoryUpdate,
+} from '../utils/inventoryUpdate'
 
 import Modal from 'react-modal'
 import React, { useState, useReducer } from 'react';
@@ -18,17 +25,7 @@ export default function Inventory() {
 
   let authToken = (user && user.authorized) ? user.authToken : null;
 
-  const emptyItem = {
-    itemName: "",
-    barcode: "",
-    count: "",
-    packSize: "",
-    categoryName: {},
-    lowStock: "",
-    displayPublic: true,
-    defaultCart: false,
-    grabnGoDefaultCart: false,
-  };
+  const emptyItem = EMPTY_ITEM;
 
   const emptyErrors = {
     barcode: "",
@@ -48,78 +45,16 @@ export default function Inventory() {
   // A reducer to manage the State of the add-item / edit-item forms. 
   function formReducer(state, action) {
     let packOpt = document.getElementById("packOption");
-    switch (action.type) {
-      case "reset":
-        if (packOpt) packOpt.value = 'individual'
-        return emptyItem
-      case 'editItemName': {
-        setNameError("");
-        return {
-          ...state,
-          itemName: action.value
-        }
-      }
-      case 'editItemBarcode': {
-        return {
-          ...state,
-          barcode: action.value
-        }
-      }
-      case 'editItemDisplayPublic': {
-        return {
-          ...state,
-          displayPublic: action.value
-        }
-      }
-      case 'editItemDefaultCart': {
-        return {
-          ...state,
-          defaultCart: action.value
-        }
-      }
-      case 'editItemGrabnGoDefaultCart': {
-        return {
-          ...state,
-          grabnGoDefaultCart: action.value
-        }
-      }
-      case 'editItemCount': {
-        setCountError("");
-        return {
-          ...state,
-          count: parseInt(action.value)
-        }
-      }
-      case 'editItemPackSize': {
-        return {
-          ...state,
-          packSize: parseInt(action.value)
-        }
-      }
-      case 'editCategories': {
-        setCategoryError("");
-        return {
-          ...state,
-          categoryName: action.value
-        }
-      }
-      case 'editItemLowStock': {
-        return {
-          ...state,
-          lowStock: action.value
-        }
-      }
-      case 'itemLookup': {
-        if (packOpt) packOpt.value = 'individual'
-        return {
-          ...state,
-          ...action.value
-        }
-      }
-      default:
-        break;
+    if (action.type === "reset" || action.type === "itemLookup") {
+      if (packOpt) packOpt.value = 'individual';
+    } else if (action.type === 'editItemName') {
+      setNameError("");
+    } else if (action.type === 'editItemCount') {
+      setCountError("");
+    } else if (action.type === 'editCategories') {
+      setCategoryError("");
     }
-    return state
+    return reduceInventoryForm(state, action);
   }
 
   // Manage modal show/don't show State
@@ -144,7 +79,7 @@ export default function Inventory() {
   const setStatusSuccess = (msg) => {
     setStatus({ loading: false, error: "", success: msg });
     clearTimeout(successTimeout);             // clear old timeout before starting new one
-    successTimeout = setTimeout(() => setStatus({ ...status, success: "" }), 5000);
+    successTimeout = setTimeout(() => setStatus((prevStatus) => ({ ...prevStatus, success: "" })), 5000);
   }
   const setStatusError = (msg) => setStatus({ error: msg, success: "", loading: false })
 
@@ -159,14 +94,7 @@ export default function Inventory() {
         let res = resp.val();
         // Insert new col "Case Count"
         for (const key in res) {
-          if (parseInt(res[key].packSize) === 1) {
-            res[key].caseCount = null
-          } else if (parseInt(res[key].count) < 0) {
-            // case count is zero
-            res[key].caseCount = 0
-          } else {
-            res[key].caseCount = Number((parseInt(res[key].count) / parseInt(res[key].packSize)).toFixed(2))
-          }
+          res[key].caseCount = computeCaseCount(res[key].count, res[key].packSize);
         }
         changeData(res);
       })
@@ -175,11 +103,7 @@ export default function Inventory() {
   /* do this once, after dataState is set */
   if (Object.keys(dataState).length > 0) {
     ref.on("child_changed", snapshot => {
-      let barcode = snapshot.val().barcode
-      changeData({
-        ...dataState,
-        [barcode]: snapshot.val()
-      });
+      changeData((prevData) => mergeUpdatedInventoryItem(prevData, snapshot.val()));
     });
   }
 
@@ -257,6 +181,7 @@ export default function Inventory() {
         }
 
         const payload = {
+          barcode: String(data.barcode || barcode),
           itemName: data.itemName,
           count: data.count,
           packSize: data.packSize,
@@ -291,49 +216,30 @@ export default function Inventory() {
     }
   }
 
-  // When an item is submitted from the add-item or edit-item form, write the updated item to firebase.
-  function handleUpdateSubmit(e) {
-    e.preventDefault();
-    setStatusLoading();
+  // When an item is submitted from the edit-item or take/add-inventory form, write the updated item to firebase.
+  function handleUpdateSubmit(e, options = {}) {
+    if (e && typeof e.preventDefault === "function") {
+      e.preventDefault();
+    }
+    const packOptEl = document.getElementById("packOption");
+    const packOption = packOptEl ? packOptEl.value : "individual";
 
-    const barcode = state.barcode;                                                                          // required
-    const itemName = state.itemName;                                                                        // required
-    const packSize = state.packSize ? state.packSize : 1;                                                   // defaults to 1
-    const quantity = state.count * (document.getElementById("packOption").value == "packs" ? packSize : 1)  // required
-    const lowStock = state.lowStock ? state.lowStock : -1;                                                  // defaults to -1
-    const categories = Object.keys(state.categoryName).length ? Object.keys(state.categoryName) : undefined;// defaults to "no change"
-    const displayPublic = Boolean(state.displayPublic)                                                      // defaults to true
-    const defaultCart = Boolean(state.defaultCart)
-    const grabnGoDefaultCart = Boolean(state.grabnGoDefaultCart)                                                             // defaults to false
-
-
-    const payload = JSON.stringify({
-      "barcode": barcode,
-      "itemName": itemName,
-      "packSize": packSize,
-      "count": quantity,
-      "lowStock": lowStock,
-      "categoryName": categories,
-      "displayPublic": displayPublic,
-      "defaultCart": defaultCart,
-      "grabnGoDefaultCart": grabnGoDefaultCart
+    return submitInventoryUpdate({
+      fetchImpl: fetch,
+      server,
+      authToken,
+      state,
+      options: {
+        ...options,
+        packOption,
+      },
+      dispatch,
+      changeData,
+      closeUpdateItem,
+      setStatusLoading,
+      setStatusSuccess,
+      setStatusError,
     });
-
-    fetch(`${server}/api/inventory/UpdateItem`, {
-      method: 'POST',
-      body: payload,
-      headers: { 'Content-Type': "application/json", 'Authorization': authToken }
-    })
-      .then((response) => response.json())
-      .then(json => {
-        if (json.error) {
-          setStatusError(json.error);
-        } else {
-          dispatch({ type: 'reset' });
-          closeUpdateItem();
-          setStatusSuccess(`successfully updated: ${itemName} (${barcode})`);
-        }
-      })
   }
 
   function displayUpdatedInventory() {
