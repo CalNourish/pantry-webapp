@@ -14,6 +14,7 @@ class TakeInventory extends React.Component {
       individual: "",
       newQuantity: 0,
     };
+    this._isUnmounted = false;
     this.options = Object.keys(this.state.items).map((key) => {
       return {
         value: this.state.items[key].barcode,
@@ -22,15 +23,22 @@ class TakeInventory extends React.Component {
     });
   }
 
-  updateQuantity(e) {
-    this.props.parentState.count = this.state.newQuantity;
-    this.props.onSubmitHandler(e);
-    this.setState({
-      numPacks: "",
-      individual: "",
-      newQuantity: 0
+  componentWillUnmount() {
+    this._isUnmounted = true;
+  }
+
+  async updateQuantity(e) {
+    const result = await this.props.onSubmitHandler(e, {
+      count: this.state.newQuantity,
+      preserveSelection: true,
     });
-    this.props.parentState.barcode = null;
+    if (result && result.ok && !this._isUnmounted) {
+      this.setState({
+        numPacks: "",
+        individual: "",
+        newQuantity: 0,
+      });
+    }
   }
 
   selectItem(barcode) {
@@ -38,8 +46,10 @@ class TakeInventory extends React.Component {
       numPacks: "",
       individual: "",
       newQuantity: 0,
-    })
-    this.props.parentState.barcode = barcode
+    });
+    if (this.props.dispatch) {
+      this.props.dispatch({ type: "editItemBarcode", value: barcode });
+    }
     this.props.barcodeLookup(barcode);
   }
 
@@ -181,6 +191,7 @@ class TakeInventory extends React.Component {
         <button
           className="btn btn-pantry-blue uppercase tracking-wide text-xs font-semibold"
           id="update-quantity"
+          disabled={this.props.status.loading}
           onClick={(e) => (this.updateQuantity(e))}
         >
           Update Quantity
